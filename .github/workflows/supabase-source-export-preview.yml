@@ -1,4 +1,4 @@
-name: Export Supabase sources (preview only)
+name: Export Supabase source databases
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   export:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check required secrets
         shell: bash
@@ -22,16 +22,16 @@ jobs:
           test -n "$CLIPPING_DATABASE_URL" || { echo "::error::Missing CLIPPING_DATABASE_URL"; exit 1; }
           echo "Both source connection secrets are present."
 
-      - name: Export Poutreach and clipping databases
+      - name: Dump both source databases and package one ZIP
         shell: bash
         env:
           OUTREACH_DATABASE_URL: ${{ secrets.OUTREACH_DATABASE_URL }}
           CLIPPING_DATABASE_URL: ${{ secrets.CLIPPING_DATABASE_URL }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/supabase-export"
+          mkdir -p "$RUNNER_TEMP/supabase-export/files"
           docker run --rm \
-            -v "$RUNNER_TEMP/supabase-export:/export" \
+            -v "$RUNNER_TEMP/supabase-export/files:/export" \
             -e OUTREACH_DATABASE_URL \
             -e CLIPPING_DATABASE_URL \
             postgres:17-bookworm bash -euc '
@@ -41,17 +41,33 @@ jobs:
                 --file=/export/poutreach.dump "$OUTREACH_DATABASE_URL"
               pg_dump --no-owner --no-privileges --format=custom \
                 --schema=public \
-                --file=/export/clipping.dump "$CLIPPING_DATABASE_URL"
+                --file=/export/alchemic-media.dump "$CLIPPING_DATABASE_URL"
               pg_restore --list /export/poutreach.dump > /export/poutreach-contents.txt
-              pg_restore --list /export/clipping.dump > /export/clipping-contents.txt
+              pg_restore --list /export/alchemic-media.dump > /export/alchemic-media-contents.txt
               sha256sum /export/*.dump > /export/SHA256SUMS
-              ls -lh /export
             '
+          cat > "$RUNNER_TEMP/supabase-export/README.txt" <<'EOF'
+          Supabase source database export
 
-      - name: Upload encrypted-at-rest GitHub artifact
+          poutreach.dump: custom-format PostgreSQL dump of public and outreach_private schemas.
+          alchemic-media.dump: custom-format PostgreSQL dump of the public schema.
+          The *-contents.txt files list the objects included in each dump.
+          SHA256SUMS contains integrity checksums.
+
+          Restore with PostgreSQL pg_restore into a compatible, separately backed-up target database.
+          These dumps do not include Supabase-managed Auth users, Storage objects/buckets, project settings,
+          Edge Function secrets, or account-level configuration.
+          EOF
+          cd "$RUNNER_TEMP/supabase-export"
+          zip -r "$RUNNER_TEMP/supabase-databases-export.zip" README.txt files
+          sha256sum "$RUNNER_TEMP/supabase-databases-export.zip" > "$RUNNER_TEMP/supabase-databases-export.zip.sha256"
+
+      - name: Upload single ZIP export
         uses: actions/upload-artifact@v4
         with:
-          name: supabase-source-export-preview
-          path: ${{ runner.temp }}/supabase-export/
-          retention-days: 3
+          name: supabase-databases-export
+          path: |
+            ${{ runner.temp }}/supabase-databases-export.zip
+            ${{ runner.temp }}/supabase-databases-export.zip.sha256
+          retention-days: 7
           if-no-files-found: error
